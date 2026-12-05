@@ -9,12 +9,25 @@ Complete one stage at a time. At each stage boundary, report files changed, test
 - [x] GitHub/Floot source-of-truth and manual synchronization workflow documented and mirrored.
 - [x] No runtime transfer functionality added; Stage 0 remains documentation and setup only.
 
-## Stage 1 — Accounts and keypairs
-- [ ] Registration, sign-in, and session handling.
-- [ ] Browser-generated public/private keypairs.
-- [ ] Public-key registration and versioning.
-- [ ] Approve private-key protection and recovery design.
-- [ ] Authorization and key-lifecycle tests.
+## Stage 1a — Accounts, access and plans (review gate)
+- [ ] Evaluate and provision Floot's built-in email/password + session auth as the base; inspect generated files before customization.
+- [ ] Invite-only registration: admin-created, single-use, email-bound, expiring invitations.
+- [ ] First-admin bootstrap with a one-time protected setup path.
+- [ ] Email verification using Floot's built-in email service.
+- [ ] Login/logout, session expiry/revocation, and generic anti-enumeration responses.
+- [ ] Signup, login, verification and reset rate limits with trusted IP and durable account-keyed counters.
+- [ ] Plans table/configuration and users.plan_id; configure the initial free tier.
+- [ ] Stage 1a authorization, invitation, email, session and rate-limit tests.
+- [ ] Stop and report for owner review before Stage 1b.
+
+## Stage 1b — Browser identity and recovery (requires separate approval)
+- [ ] Generate P-256 ECDH identity keypair in browser.
+- [ ] Argon2id password wrapping using maintained hash-wasm WebAssembly package; benchmark browser/Web Worker parameters.
+- [ ] Generate 12-word recovery phrase and selected-word confirmation.
+- [ ] Recovery-based password reset and new-key reset path with irreversible-loss warning.
+- [ ] Public-key registration, immutable key versions, SHA-256 fingerprints and revocation.
+- [ ] Client-side recipient-key trust pins and key-changed detection contract.
+- [ ] Automated cryptographic tests and real request-body/log privacy tests.
 
 ## Stage 2 — Chunked upload with resume
 - [ ] Versioned transfer manifest and chunk metadata.
