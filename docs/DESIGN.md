@@ -61,7 +61,48 @@ Use a supported realtime channel to announce a chunk only after durable storage 
 
 Generate a random per-file encryption key. Use AES-GCM with a unique nonce for every chunk under that key. Bind transfer ID, chunk index, and manifest version as authenticated additional data where practical. Wrap the file key for the recipient using a reviewed public-key scheme supported by the browser cryptography APIs.
 
-The precise key-wrapping algorithm, key rotation, and recovery model are not yet selected. Public keys may be stored by the service; private keys remain client-side and must be protected at rest. Do not add server-readable key escrow without explicit approval.
+The user's identity-key algorithm and recipient key-wrapping scheme must be selected and threat-modelled before implementation. The approved private-key-at-rest and recovery policy is recorded in **Decisions (approved)** below. Public keys may be stored by the service; private keys remain client-side and must be protected at rest. Do not add server-readable key escrow.
+
+## Decisions (approved)
+
+These decisions were explicitly approved by the project owner for v1. They supersede conflicting earlier open-decision notes.
+
+### 1. Private-key backup and recovery
+
+- Generate the user's asymmetric keypair in the browser. The private key is never sent to the server in plaintext.
+- Encrypt the private-key export locally with an authenticated encryption scheme. Derive the password wrapping key using **Argon2id**, implemented with a maintained, security-reviewed WebAssembly implementation because the browser Web Crypto API does not currently provide Argon2id. Argon2id is selected over Web Crypto's PBKDF2 because its memory-hard design raises the cost of large-scale offline password guessing. Benchmark and version parameters for supported devices; use a unique random salt and store the algorithm/version/parameters with the encrypted blob. Do not silently fall back to a weaker KDF.
+- At signup, generate a 12-word recovery phrase from 128 bits of cryptographically secure random entropy with a checksum. Display it once and require the user to confirm they have saved it. Normalize the phrase consistently and derive a separate recovery wrapping key with Argon2id and a distinct random salt. The phrase decrypts the same encrypted private-key material; it is not sent to or stored by the server.
+- The server stores only the encrypted private-key blob, salts, KDF identifiers/parameters, nonce, and public-key material. It must never receive the password, recovery phrase, plaintext private key, or derived wrapping keys.
+- Password changes re-encrypt/re-wrap the private key client-side; they do not change the identity keypair. Recovery uses the phrase to decrypt locally and may then establish a new password wrapper.
+- If both the password and recovery phrase are lost, encrypted data is unrecoverable. State this clearly during signup and in recovery-related UI. No server-side escrow or bypass is permitted.
+
+### 2. Sharing
+
+- Accounts are required for all senders and recipients in v1.
+- A sender selects one registered recipient. A transfer has exactly one recipient in v1.
+- Link-based sharing is out of scope for v1. It may be considered later; if implemented, the proposed approach is to keep key material in a URL fragment so it is not sent in the HTTP request, with a separate security review before approval.
+
+### 3. Limits and plans
+
+- Initial free-tier limits: maximum file size 500 MB; retention 24 hours after upload completion; per-user active storage 2 GB; one recipient per transfer.
+- Every limit is configurable by tier/plan and must not be hardcoded in business logic.
+- Model plans from the beginning (for example, a `plans` table or versioned configuration object), with one free plan in v1 and room for paid tiers with higher limits later.
+- Enforce limits on the server, not only in the client. Define how concurrent uploads reserve/release quota and how expiry cleanup affects active-storage accounting during implementation.
+
+### 4. Abuse handling and beta access
+
+- v1 is invite-only beta and requires email verification.
+- Apply rate limits to signup and upload operations. Use trusted platform-provided client IP metadata where available and durable shared counters, not per-process in-memory counters.
+- Recipients can report a transfer. Admins can disable a transfer and ban an account.
+- Because of end-to-end encryption, the server cannot inspect file contents. Abuse response must rely on metadata, account activity, recipient reports, rate limits, and operational controls; do not imply server-side content scanning.
+- Complete legal review and define the prohibited-use/report response process before public launch.
+
+### 5. Storage provider
+
+- Use Floot Storage for v1, with one encrypted object per approximately 8 MiB application chunk.
+- Put storage operations behind one provider-neutral storage module/interface. Transfer, authorization, chunk-manifest, and client orchestration code must depend on that interface rather than Floot-specific SDK calls.
+- Keep the interface narrow: create a scoped upload URL, create a scoped download URL, verify/inspect object availability as supported, and delete an object. Record provider-specific behavior behind the adapter.
+- Preserve the option to replace the Floot adapter with Cloudflare R2 later without changing transfer-domain logic. This is a portability goal, not a claim that the providers have identical semantics.
 
 ## Floot platform feasibility (design assessment only)
 
@@ -123,13 +164,11 @@ If Floot storage cannot safely support large encrypted chunk objects and resumab
 
 Use least-privilege signed URLs, keep credentials server-side, and avoid logging filenames, key material, signed URLs, or sensitive identifiers. Threat-model account takeover, recipient-key substitution, malicious manifests, replay, nonce misuse, leaked share links, unauthorized chunk access, storage URL leakage, and object replacement races. Quotas, retention, deletion, rate limits, abuse reporting, and legal policy must be settled before public launch.
 
-## Open decisions
+## Remaining open decisions
 
-- Private-key backup and account recovery.
-- Link-based sharing without an account and safe delivery of recipient key material.
-- Expiry period, maximum retention, and per-user storage quotas.
-- Abuse prevention, prohibited-content handling, reporting, and legal exposure.
-- Public-key wrapping algorithm and key rotation.
-- Whether the first release supports multiple recipients per transfer.
-- Floot Storage per-chunk objects versus external S3-compatible object storage.
-- Maximum file size, storage region, quota, egress, and total cost.
+- Identity-key algorithm and recipient key-wrapping scheme, including compatibility across supported browsers.
+- Session lifetime, refresh/rotation policy, and account recovery UX details.
+- Exact Argon2id parameter profile after browser-device benchmarking and dependency review.
+- Email verification provider/domain and invite issuance/administration workflow.
+- Operational storage quotas, egress costs, and regional performance under real beta traffic.
+- Admin role assignment, audit trail, and report triage workflow.
