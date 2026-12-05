@@ -1,8 +1,7 @@
 -- Raven Works Stage 1a account foundation
 -- Apply once to the Floot-managed PostgreSQL database.
 -- No personal email addresses or credentials belong in this migration.
-
-BEGIN;
+-- Floot's SQL runner wraps the migration in a transaction.
 
 CREATE TABLE IF NOT EXISTS plans (
   id BIGSERIAL PRIMARY KEY,
@@ -36,9 +35,18 @@ WHERE plan_id IS NULL;
 ALTER TABLE users
   ALTER COLUMN plan_id SET NOT NULL;
 
-ALTER TABLE users
-  ADD CONSTRAINT users_status_check
-  CHECK (status IN ('pending_verification', 'active', 'disabled', 'banned'));
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'users_status_check'
+      AND conrelid = 'users'::regclass
+  ) THEN
+    ALTER TABLE users
+      ADD CONSTRAINT users_status_check
+      CHECK (status IN ('pending_verification', 'active', 'disabled', 'banned'));
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS invitations (
   id UUID PRIMARY KEY,
@@ -103,5 +111,3 @@ CREATE TABLE IF NOT EXISTS admin_audit_events (
 
 CREATE INDEX IF NOT EXISTS admin_audit_events_created_idx
   ON admin_audit_events (created_at DESC);
-
-COMMIT;
