@@ -180,6 +180,80 @@ Floot's supported dependency installer accepted and installed `hash-wasm@4.13.0`
 
 Floot's built-in `@floot/email` package sends from a domain enabled in the project's **Services → Email** area. The owner must control a domain or subdomain and have access to its DNS settings. Recommended: a dedicated subdomain such as `mail.yourdomain.com`; this does not need to be the app's hosting/custom domain. In Services → Email, choose **Add email domain**, enter the chosen domain/subdomain, then publish the exact DNS records Floot displays (or use its automatic setup if the DNS provider is supported). Wait for verification and enable sending. Floot's guide says the sender domain is verified through DNS (DKIM/MX records as shown in the setup flow); do not guess records or add unrelated records manually. No inbound-email/MX receiving setup is required for verification-only outbound mail unless Raven later needs to receive email. Without a verified sending domain, preview messages fall back to a Floot platform sender that only reaches the workspace owner (free-plan limit: 10/day), so that fallback is not sufficient for real user verification. A hosting custom domain is not required.
 
+## Stage 1 delivery plan (approved scope; implementation awaits owner go-ahead)
+
+Stage 1 is split into two review gates. Complete **Stage 1a**, report and stop for owner review. Do not begin Stage 1b until the owner explicitly approves continuing.
+
+### Stage 1a — Accounts, access and plan foundation
+
+1. **Floot auth resource evaluation and use:** provision Floot's built-in `auth` resource as the starting implementation after the owner authorizes coding. It supplies email/password authentication, session authentication, a JWT secret, and seeded pages/endpoints/helpers; it also provisions a database if one is absent. Use its credential verification and session/cookie foundation rather than replacing it by default. Inspect every generated auth file before customization. Adapt signup to require a valid invite and email verification; adapt login/signup/reset response shapes to avoid account enumeration; add Raven-specific account status, roles, plan association, verification state, invitation and administrative controls. Keep the Floot session mechanism unless inspection shows a required capability cannot be safely implemented with it. Do not use `@floot/viewer` as Raven's public identity system: it is for internally published Floot apps and does not provide accounts for a public app.
+2. **Invitations:** admins alone create invitations. Each invitation is tied to one normalized email address, has a cryptographically random single-use token stored only as a hash, an expiry timestamp, creation/admin metadata, and a consumed timestamp. Signup must match the invited address and consume the invite atomically with account creation. Repeated or expired use is rejected with a generic response that does not reveal account existence.
+3. **Email verification:** require verification before enabling the account's protected actions. Use Floot's built-in `@floot/email` backend package for delivery. Persist a hash of each verification token, its expiry, use time, and the email address it verifies. Tokens are single-use and must be rate-limited.
+4. **First administrator bootstrap:** create the first admin through a one-time bootstrap operation protected by a high-entropy secret configured directly in Floot's server-side secret/resource settings (never in source control or chat). Require the matching verified email, compare the secret safely, and atomically consume/disable bootstrap so it cannot create a second initial admin. Before implementation, verify whether the auth seed has an owner-only admin bootstrap or whether an app-owned bootstrap secret must be configured. Do not leave an unauthenticated public admin-creation path enabled.
+5. **Sessions:** retain the built-in auth session/cookie implementation after reviewing its token storage, expiry, rotation and revocation behavior. Add Raven session-management records or revocation metadata only where the built-in implementation does not meet the required controls. Never expose raw session tokens to application code or store them in localStorage.
+6. **Rate limits and anti-enumeration:** enforce limits on signup, login, verification resend and password reset. Use Floot's trusted `x-floot-client-ip` metadata plus account/email-keyed durable counters; never trust caller-supplied forwarding headers or rely solely on process memory. Floot's Firewall can add published-path IP limits on paid plans, but application-level account limits remain necessary. Login, signup and reset must return generic responses that do not reveal whether an email is registered, invited, verified, disabled, or unknown. Avoid timing differences and distinguishable public error codes; log internal reason codes without sensitive request data.
+7. **Plans:** create a `plans` table/configuration with the free tier and all limits. Add `users.plan_id` referencing the plan. Enforce plan limits server-side. Stage 1a establishes the data/config foundation; actual transfer quota accounting is implemented with transfer workflows.
+8. **Account and admin data:** include role/status fields, normalized unique email, verification state, plan association, created/updated timestamps, invitation audit fields, and minimal admin audit events. Admin actions must be authorized server-side and audited.
+
+### Stage 1b — Browser identity and recovery (requires separate approval)
+
+1. Generate the v1 P-256 ECDH identity keypair in the browser before registering any key. Record the algorithm and key format explicitly in every public-key record.
+2. Generate a canonical fingerprint from a stable, canonical encoding of the public key and algorithm identifier (SHA-256, displayed in grouped form). Register public key, fingerprint, key version, status and creation timestamp.
+3. Encrypt the private-key export locally with AES-GCM under a key derived from the user's password using Argon2id. Use a unique random salt and nonce; persist KDF name/version/parameters and cipher metadata with the encrypted blob. Derive the recovery wrapping key independently from the 12-word recovery phrase with a different salt and domain-separated context.
+4. Show the recovery phrase once, then require re-entry of selected word positions (for example, words 3, 7 and 11) before the user can finish signup. Never send phrase words or a full phrase to the server.
+5. Implement password change and both password-reset branches described in **Password reset and key consequences** below.
+6. Implement key versioning and revocation. A key version is immutable; key rotation creates a new version and never overwrites an old public key record.
+7. Implement the local recipient-key trust pin store and key-substitution protections described below.
+8. Automated crypto and privacy tests must cover correct/incorrect password unwrap, recovery unwrap, wrong phrase, nonce/salt uniqueness, key versioning, fingerprint stability, reset consequences, and proof that plaintext keys/passwords/phrase words are absent from actual HTTP request bodies and application logs.
+
+### Floot auth resource: scope and customization assessment
+
+Floot's documented `auth` resource provides email/password authentication, session authentication, a generated `JWT_SECRET`, and seeded auth pages, endpoints and helpers. Provisioning also provisions a Floot-managed PostgreSQL database if one is not already attached. Floot's test-account guide documents the seeded `users` and `user_passwords` records, bcryptjs password hashes, and the `floot_built_app_session` cookie used by the seeded login flow. Floot also provides trusted client-IP metadata and a built-in email-sending package without a separate email resource.
+
+This is a practical base for Raven's account credentials and sessions, but it is not a complete Raven account policy out of the box. Raven must add invite records and atomic invite consumption, verified-email state and token lifecycle, first-admin bootstrap, Raven roles and account status, `plans` and `users.plan_id`, generic anti-enumeration responses, account-keyed durable rate limits, encrypted private-key backup fields, public-key versioning and fingerprints. These additions should extend the seeded auth schema/endpoints rather than replace the password/session core unless inspection of the generated implementation proves a hard incompatibility.
+
+Before customizing, inspect the exact generated auth files and verify whether its reset flow, signup response, session revocation and email behavior can be adapted without patching platform-owned internals. If a requirement cannot be met safely, isolate only that missing capability behind Raven-owned endpoints/tables; do not rebuild password verification or sessions wholesale without documenting the specific blocker. No auth resource has been provisioned yet.
+
+### Password reset and key consequences
+
+- **Recovery phrase available:** user supplies the phrase locally; browser derives the recovery wrapping key, decrypts the existing private key, then encrypts/re-wraps that same key with a new password-derived Argon2id key and fresh salt/nonce. Identity and access to old transfers remain intact. The phrase is never sent to the server.
+- **Recovery phrase unavailable:** password reset can restore account sign-in only. Before confirmation, show a prominent irreversible warning: a new P-256 identity keypair will be generated, the previous public-key version will be marked revoked, and transfers whose file keys were wrapped to the old private key will become unreadable to this account. After explicit confirmation, register the new key version and revoke the old one. Do not imply that old encrypted transfers can be recovered by administrators.
+- Public login/reset responses remain generic regardless of whether the email exists. The user-facing reset page may explain consequences only after a valid recovery step or authenticated account context, without disclosing account existence to an unauthenticated requester.
+
+### Recipient key-substitution protection
+
+The server's public-key directory is a delivery mechanism, not an independent proof of identity. A malicious or compromised server could attempt to replace a recipient's key, so the client must detect changes:
+
+- On first send to a recipient, show the recipient's key fingerprint clearly and require the sender to acknowledge it before encrypting/sharing. Encourage verification with the recipient through an independent channel.
+- Store the observed recipient user ID, key version, fingerprint, algorithm and first-seen timestamp in a client-side trust-pin store (IndexedDB). This local pin is authoritative for that browser profile; a server response must never silently overwrite it.
+- On later sends, compare the fetched key against the pinned fingerprint. If the fingerprint or key version changes, show a blocking **Key changed** warning with old and new fingerprints; require explicit re-verification before sending.
+- Keep immutable public-key version history in `user_keys`. The Stage 1 data model must also include a server-side `recipient_key_observations` audit/replication record keyed by observing user, recipient and device identifier, but it is not a substitute for the local pin and must not be treated as proof against a malicious server.
+- The full first-use and changed-key UX is delivered with the Stage 4/5 encryption and sharing flows; Stage 1 establishes the schema, fingerprint format and client storage contract.
+
+### Stage 1 data model additions
+
+- `users`: add `plan_id`, `email_verified_at`, `status`, `role`, and normalized unique email.
+- `plans`: plan key/name, configurable limits, feature flags, active state and version/effective timestamps.
+- `invitations`: email, token hash, expiry, consumed timestamp, created-by admin and audit timestamps.
+- `email_verification_tokens`: user/email reference, token hash, expiry and consumed timestamp.
+- `user_keys`: immutable key version, algorithm (`ECDH-P-256`), public key, fingerprint, status, created/revoked timestamps.
+- `encrypted_private_key_backups` (or equivalent columns on users): ciphertext blob, cipher, nonce, password KDF identifier/version/parameters/salt, recovery KDF identifier/version/parameters/salt. No plaintext secrets.
+- `recipient_key_observations`: observer user, recipient user, device identifier, observed key version/fingerprint and first/last observed timestamps. The browser's IndexedDB pin remains authoritative.
+- `auth_rate_limits` or equivalent durable counters: operation, account/email hash where applicable, IP key, window and count.
+- `admin_audit_events`: admin actor, action, target, timestamp and minimal safe metadata.
+
+### Automated privacy and anti-enumeration tests
+
+Tests must inspect actual serialized request bodies at the network boundary and captured application logs, not merely mock helper arguments. Assert that passwords, recovery phrase words/full phrase, plaintext private-key exports and derived wrapping keys never appear in requests or logs. Test login/signup/reset with registered, unregistered, invited, uninvited, verified and unverified addresses and assert the same public response shape/status where the operation should not disclose existence. Ensure test fixtures use synthetic accounts and reserved example domains.
+
+### Argon2id dependency feasibility
+
+Floot's supported dependency installer accepted and installed `hash-wasm@4.13.0` in this project. A Node VM smoke test imported `argon2id` from `hash-wasm`, ran Argon2id with test-only parameters, and returned a 64-character hexadecimal digest successfully. This confirms installation and server-VM execution in Floot; it does **not** yet prove browser bundling, Web Worker execution, mobile WebView behavior, performance, or production security. Stage 1b must run browser-side tests, inspect the dependency/license and release history, and benchmark parameters on target devices. Do not fall back to PBKDF2 or another weaker KDF. Package reference: [hash-wasm on npm](https://www.npmjs.com/package/hash-wasm).
+
+### Email sending-domain setup required from the owner
+
+Floot's built-in `@floot/email` package sends from a domain enabled in the project's **Services → Email** area. The owner must control a domain or subdomain and have access to its DNS settings. Recommended: a dedicated subdomain such as `mail.yourdomain.com`; this does not need to be the app's hosting/custom domain. In Services → Email, choose **Add email domain**, enter the chosen domain/subdomain, then publish the exact DNS records Floot displays (or use its automatic setup if the DNS provider is supported). Wait for verification and enable sending. Floot verifies the sending domain through DNS; follow the exact records shown in its setup flow rather than guessing or adding unrelated records. No inbound-email setup is required for outbound verification messages. Without a verified sending domain, preview messages fall back to a Floot platform sender that only reaches the workspace owner (free-plan limit: 10/day), so that fallback is not sufficient for real user verification. A hosting custom domain is not required.
+
 ## Floot platform feasibility (design assessment only)
 
 This section records what Floot's current first-party guides describe. It is not a decision to replace the preferred stack, and no storage/database resource has been provisioned as part of this assessment.
